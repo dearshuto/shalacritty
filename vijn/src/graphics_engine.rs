@@ -38,6 +38,7 @@ impl SwapchainTarget {
 pub struct GraphicsEngine {
     device: ash::Device,
     transfer_queue_family_index: u32,
+    allocator: gpu_allocator::vulkan::Allocator,
 }
 
 impl GraphicsEngine {
@@ -93,34 +94,39 @@ impl GraphicsEngine {
 
         let device_capability = vkutil::search_device_capability(&instance);
 
+        let allocator = {
+            let desc = gpu_allocator::vulkan::AllocatorCreateDesc {
+                instance: instance.clone(),
+                device: device.clone(),
+                physical_device: device_capability.physical_device,
+                debug_settings: gpu_allocator::AllocatorDebugSettings::default(),
+                buffer_device_address: false,
+                allocation_sizes: gpu_allocator::AllocationSizes::new(64, 64),
+            };
+            gpu_allocator::vulkan::Allocator::new(&desc).unwrap()
+        };
         Self {
             device,
             transfer_queue_family_index: device_capability.transfer_queue_index,
+            allocator,
         }
     }
 
     pub fn render(&self) {}
 
     /// OffscreenTarget の生成ファクトリメソッド
-    pub fn create_offscreen_target(&self, width: u32, height: u32) -> OffscreenTarget {
-        todo!()
-        // OffscreenTargetFactory::create(&self.device, width, height, allocator)
+    pub fn create_offscreen_target(&mut self, width: u32, height: u32) -> OffscreenTarget {
+        OffscreenTargetFactory::create(&self.device, width, height, &mut self.allocator)
     }
 
     /// 明示的な OffscreenTarget の破棄処理
-    pub fn destroy_offscreen_target(&self, mut target: OffscreenTarget) {
-        unsafe {
-            self.device.destroy_image_view(target.image_view(), None);
-            self.device.destroy_image(target.image(), None);
-        }
-        if let Some(allocation) = target.allocation.take() {
-            self.allocator.lock().unwrap().free(allocation).unwrap();
-        }
+    pub fn destroy_offscreen_target(&mut self, target: OffscreenTarget) {
+        OffscreenTargetFactory::destroy(&self.device, target, &mut self.allocator);
     }
 
     /// OffscreenTarget の描画結果を CPU 側へ読み戻す (PNG 出力・デバッグ用)
     pub fn readback_offscreen_target(
-        &self,
+        &mut self,
         target: &OffscreenTarget,
         cmd: vk::CommandBuffer,
     ) -> Vec<u8> {
@@ -138,8 +144,6 @@ impl GraphicsEngine {
 
         let staging_allocation = self
             .allocator
-            .lock()
-            .unwrap()
             .allocate(&gpu_allocator::vulkan::AllocationCreateDesc {
                 name: "Offscreen Readback Staging Buffer",
                 requirements,
@@ -197,12 +201,12 @@ impl GraphicsEngine {
                     depth: 1,
                 });
 
-            self.device.cmd_copy_image_to_buffer(
-                target.image(),
-                vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
-                staging_buffer,
-                &[copy_region],
-            );
+            // self.device.cmd_copy_image_to_buffer(
+            //     target.image(),
+            //     vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
+            //     staging_buffer,
+            //     &[copy_region],
+            // );
         }
 
         // --- (※実運用ではここで Queue Submit & Fence 待ちを行なった後、以下の map/copy を実行) ---
@@ -223,11 +227,7 @@ impl GraphicsEngine {
         unsafe {
             self.device.destroy_buffer(staging_buffer, None);
         }
-        self.allocator
-            .lock()
-            .unwrap()
-            .free(staging_allocation)
-            .unwrap();
+        self.allocator.free(staging_allocation).unwrap();
 
         pixel_data
     }

@@ -58,6 +58,7 @@ impl OffscreenTargetFactory {
             .allocate(&gpu_allocator::vulkan::AllocationCreateDesc {
                 name: "Offscreen Target Image",
                 requirements: memory_requirements,
+
                 location: gpu_allocator::MemoryLocation::GpuOnly,
                 linear: false,
                 allocation_scheme: gpu_allocator::vulkan::AllocationScheme::GpuAllocatorManaged,
@@ -90,6 +91,20 @@ impl OffscreenTargetFactory {
             image_view,
             allocation: Some(allocation),
             extent,
+        }
+    }
+
+    pub fn destroy(
+        device: &ash::Device,
+        mut target: OffscreenTarget,
+        allocator: &mut gpu_allocator::vulkan::Allocator,
+    ) {
+        unsafe {
+            device.destroy_image_view(target.image_view(), None);
+            device.destroy_image(target.image(), None);
+        }
+        if let Some(allocation) = target.allocation.take() {
+            allocator.free(allocation).unwrap();
         }
     }
 }
