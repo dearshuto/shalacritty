@@ -1,9 +1,10 @@
 use ash::*;
+use image::codecs::bmp;
 
 fn main() {
     let entry = ash::Entry::linked();
     let instance = {
-        let application_info = vk::ApplicationInfo::default();
+        let application_info = vk::ApplicationInfo::default().api_version(vk::API_VERSION_1_3);
 
         let extension_names = [
             ash::ext::debug_utils::NAME.as_ptr(),
@@ -25,14 +26,20 @@ fn main() {
             .flags(create_flags);
         unsafe { entry.create_instance(&create_info, None).unwrap() }
     };
+    let debug_utils = vijn::vkutil::DebugUtils::new(&entry, &instance);
 
     let device_capability = vijn::vkutil::search_device_capability(&instance);
-    let graphics_engine = vijn::GraphicsEngine::new(&instance, &device_capability);
+    let mut graphics_engine = vijn::GraphicsEngine::new(&instance, &device_capability);
+    let offscreen_target = graphics_engine.create_offscreen_target(640, 640);
 
     let factory = asura::DefaultFactory::default();
-    let mut system = asura::TerminalSystem::new(factory);
+    let mut terminal_system = asura::TerminalSystem::new(factory);
 
-    system.send_input("ls".as_bytes()).unwrap();
+    terminal_system.send_input("ls".as_bytes()).unwrap();
+
+    println!("2");
+    let data = graphics_engine.readback_offscreen_target(&offscreen_target);
+    println!("3");
 
     let stdin = std::io::stdin();
     let mut buffer = String::new();
@@ -40,10 +47,23 @@ fn main() {
         if buffer.trim().is_empty() {
             break;
         }
-        system.send_input(buffer.as_bytes()).unwrap();
+
+        println!("0");
+        terminal_system.send_input(buffer.as_bytes()).unwrap();
+        println!("1");
         buffer.clear();
 
-        while let Ok(_) = system.receive_dirty_timeout(std::time::Duration::from_millis(100)) {
+        let mut file = std::fs::File::create("test.bmp").unwrap();
+        println!("Hello file");
+        let mut encoder = bmp::BmpEncoder::new(&mut file);
+        encoder
+            .encode(&data, 640, 640, image::ColorType::Rgb8)
+            .unwrap();
+        println!("Hello World");
+
+        while let Ok(_) =
+            terminal_system.receive_dirty_timeout(std::time::Duration::from_millis(100))
+        {
             let now = std::time::SystemTime::now();
             let image = image::RgbImage::new(640, 480);
             image.save(format!("{:?}.png", now)).unwrap();
@@ -62,5 +82,6 @@ fn main() {
     }
 
     drop(graphics_engine);
+    drop(debug_utils);
     unsafe { instance.destroy_instance(None) };
 }

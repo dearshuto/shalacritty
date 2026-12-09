@@ -1,3 +1,7 @@
+mod command_buffer_pool;
+
+use command_buffer_pool::CommandBufferPool;
+
 use ash::*;
 
 use crate::{
@@ -39,6 +43,7 @@ pub struct GraphicsEngine {
     device: ash::Device,
     transfer_queue_family_index: u32,
     allocator: gpu_allocator::vulkan::Allocator,
+    command_buffer_pool: CommandBufferPool,
 }
 
 impl GraphicsEngine {
@@ -125,11 +130,7 @@ impl GraphicsEngine {
     }
 
     /// OffscreenTarget の描画結果を CPU 側へ読み戻す (PNG 出力・デバッグ用)
-    pub fn readback_offscreen_target(
-        &mut self,
-        target: &OffscreenTarget,
-        cmd: vk::CommandBuffer,
-    ) -> Vec<u8> {
+    pub fn readback_offscreen_target(&mut self, target: &OffscreenTarget) -> Vec<u8> {
         let width = target.extent().width;
         let height = target.extent().height;
         let buffer_size = (width * height * 4) as u64; // RGBA 8-bit
@@ -142,6 +143,7 @@ impl GraphicsEngine {
         let staging_buffer = unsafe { self.device.create_buffer(&buffer_info, None).unwrap() };
         let requirements = unsafe { self.device.get_buffer_memory_requirements(staging_buffer) };
 
+        println!("a");
         let staging_allocation = self
             .allocator
             .allocate(&gpu_allocator::vulkan::AllocationCreateDesc {
@@ -162,9 +164,11 @@ impl GraphicsEngine {
                 )
                 .unwrap();
         }
+        println!("b");
 
         // 2. コマンド記録 (Image (COLOR_ATTACHMENT) -> Image (TRANSFER_SRC) -> Staging Buffer)
         unsafe {
+            let command_buffer = self.command_buffer_pool.request();
             // パイプラインバリアで Layout 変更
             let barrier = vk::ImageMemoryBarrier2::default()
                 .src_stage_mask(vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT)
@@ -182,9 +186,12 @@ impl GraphicsEngine {
                     layer_count: 1,
                 });
 
+            println!("o");
             let dependency_info =
                 vk::DependencyInfo::default().image_memory_barriers(std::slice::from_ref(&barrier));
-            self.device.cmd_pipeline_barrier2(cmd, &dependency_info);
+            self.device
+                .cmd_pipeline_barrier2(command_buffer, &dependency_info);
+            println!("bb");
 
             // Copy Image to Buffer
             let copy_region = vk::BufferImageCopy::default()
@@ -210,6 +217,8 @@ impl GraphicsEngine {
         }
 
         // --- (※実運用ではここで Queue Submit & Fence 待ちを行なった後、以下の map/copy を実行) ---
+
+        println!("C");
 
         // 3. メモリの読み出し
         let mut pixel_data = vec![0u8; buffer_size as usize];

@@ -6,3 +6,4 @@ edition = "2024"
 [dependencies]
 ash = { workspace = true }
 gpu-allocator = "0.28.0"
+bmp = "*"

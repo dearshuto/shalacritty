@@ -64,7 +64,7 @@ pub struct RenderingService {
     queue: vk::Queue,
     #[allow(unused)]
     transfer_queue: vk::Queue,
-    debug_utils: Option<crate::gfx::vkutil::DebugUtils>,
+    debug_utils: Option<vijn::vkutil::DebugUtils>,
 
     // Graphics Framework
     image_count: usize,
@@ -167,7 +167,7 @@ impl RenderingService {
             }
             .unwrap()
         };
-        let debug_utils = crate::gfx::vkutil::DebugUtils::new(&entry, &instance);
+        let debug_utils = vijn::vkutil::DebugUtils::new(&entry, &instance);
 
         // サーフェイス
         let surface = unsafe {
@@ -220,7 +220,9 @@ impl RenderingService {
                     {
                         &queue_infos
                     } else {
-                        std::slice::from_ref(&queue_infos[device_capability.graphics_queue_index])
+                        std::slice::from_ref(
+                            &queue_infos[device_capability.graphics_queue_index as usize],
+                        )
                     },
                 )
                 .enabled_extension_names(&device_extension_names_raw)
