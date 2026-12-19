@@ -1,6 +1,6 @@
 mod command_buffer_pool;
 
-use command_buffer_pool::CommandBufferPool;
+use command_buffer_pool::{CommandBufferPool, CommandBufferPoolBuilder};
 
 use ash::*;
 
@@ -110,10 +110,16 @@ impl GraphicsEngine {
             };
             gpu_allocator::vulkan::Allocator::new(&desc).unwrap()
         };
+
+        let command_buffer_pool = CommandBufferPoolBuilder::default()
+            .with_count(device_capability.graphics_queue_index, 2)
+            .build(&device);
+
         Self {
             device,
             transfer_queue_family_index: device_capability.transfer_queue_index,
             allocator,
+            command_buffer_pool,
         }
     }
 
