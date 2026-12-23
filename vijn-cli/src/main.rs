@@ -41,45 +41,45 @@ fn main() {
     let data = graphics_engine.readback_offscreen_target(&offscreen_target);
     println!("3");
 
-    let stdin = std::io::stdin();
-    let mut buffer = String::new();
-    while let Ok(_) = stdin.read_line(&mut buffer) {
-        if buffer.trim().is_empty() {
-            break;
-        }
+    let mut file = std::fs::File::create("test.bmp").unwrap();
+    println!("Hello file");
+    let mut encoder = bmp::BmpEncoder::new(&mut file);
+    encoder
+        .encode(&data, 640, 640, image::ColorType::Rgba8)
+        .unwrap();
+    println!("Hello World");
 
-        println!("0");
-        terminal_system.send_input(buffer.as_bytes()).unwrap();
-        println!("1");
-        buffer.clear();
+    // let stdin = std::io::stdin();
+    // let mut buffer = String::new();
+    // while let Ok(_) = stdin.read_line(&mut buffer) {
+    //     if buffer.trim().is_empty() {
+    //         break;
+    //     }
 
-        let mut file = std::fs::File::create("test.bmp").unwrap();
-        println!("Hello file");
-        let mut encoder = bmp::BmpEncoder::new(&mut file);
-        encoder
-            .encode(&data, 640, 640, image::ColorType::Rgb8)
-            .unwrap();
-        println!("Hello World");
+    //     println!("0");
+    //     terminal_system.send_input(buffer.as_bytes()).unwrap();
+    //     println!("1");
+    //     buffer.clear();
 
-        while let Ok(_) =
-            terminal_system.receive_dirty_timeout(std::time::Duration::from_millis(100))
-        {
-            let now = std::time::SystemTime::now();
-            let image = image::RgbImage::new(640, 480);
-            image.save(format!("{:?}.png", now)).unwrap();
+    //     while let Ok(_) =
+    //         terminal_system.receive_dirty_timeout(std::time::Duration::from_millis(100))
+    //     {
+    //         let now = std::time::SystemTime::now();
+    //         let image = image::RgbImage::new(640, 480);
+    //         image.save(format!("{:?}.png", now)).unwrap();
 
-            // for y in 0..24 {
-            //     for x in 0..80 {
-            //         let Some(cell) = system.cell(y, x) else {
-            //             print!(" ");
-            //             continue;
-            //         };
-            //         print!("{}", cell.ch);
-            //     }
-            //     println!();
-            // }
-        }
-    }
+    //         // for y in 0..24 {
+    //         //     for x in 0..80 {
+    //         //         let Some(cell) = system.cell(y, x) else {
+    //         //             print!(" ");
+    //         //             continue;
+    //         //         };
+    //         //         print!("{}", cell.ch);
+    //         //     }
+    //         //     println!();
+    //         // }
+    //     }
+    // }
 
     drop(graphics_engine);
     drop(debug_utils);

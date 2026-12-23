@@ -41,9 +41,11 @@ impl SwapchainTarget {
 
 pub struct GraphicsEngine {
     device: ash::Device,
+    queue: vk::Queue,
     transfer_queue_family_index: u32,
     allocator: gpu_allocator::vulkan::Allocator,
-    command_buffer_pool: CommandBufferPool,
+    command_buffer_pool: Option<CommandBufferPool>,
+    command_completed_semaphore: vk::Semaphore,
 }
 
 impl GraphicsEngine {
@@ -99,6 +101,14 @@ impl GraphicsEngine {
 
         let device_capability = vkutil::search_device_capability(&instance);
 
+        let queue = unsafe {
+            device.get_device_queue2(
+                &vk::DeviceQueueInfo2::default()
+                    .queue_family_index(device_capability.graphics_queue_index)
+                    .queue_index(0),
+            )
+        };
+
         let allocator = {
             let desc = gpu_allocator::vulkan::AllocatorCreateDesc {
                 instance: instance.clone(),
@@ -113,13 +123,24 @@ impl GraphicsEngine {
 
         let command_buffer_pool = CommandBufferPoolBuilder::default()
             .with_count(device_capability.graphics_queue_index, 2)
-            .build(&device);
+            .build(device.clone());
+
+        let command_completed_semaphore = {
+            let mut semaphore_type_create_info = vk::SemaphoreTypeCreateInfo::default()
+                .semaphore_type(vk::SemaphoreType::TIMELINE)
+                .initial_value(0);
+            let create_info =
+                vk::SemaphoreCreateInfo::default().push_next(&mut semaphore_type_create_info);
+            unsafe { device.create_semaphore(&create_info, None) }.unwrap()
+        };
 
         Self {
             device,
+            queue,
             transfer_queue_family_index: device_capability.transfer_queue_index,
             allocator,
-            command_buffer_pool,
+            command_buffer_pool: Some(command_buffer_pool),
+            command_completed_semaphore,
         }
     }
 
@@ -149,7 +170,7 @@ impl GraphicsEngine {
         let staging_buffer = unsafe { self.device.create_buffer(&buffer_info, None).unwrap() };
         let requirements = unsafe { self.device.get_buffer_memory_requirements(staging_buffer) };
 
-        println!("a");
+        println!("a00");
         let staging_allocation = self
             .allocator
             .allocate(&gpu_allocator::vulkan::AllocationCreateDesc {
@@ -170,34 +191,19 @@ impl GraphicsEngine {
                 )
                 .unwrap();
         }
-        println!("b");
+        println!("baaa");
 
         // 2. コマンド記録 (Image (COLOR_ATTACHMENT) -> Image (TRANSFER_SRC) -> Staging Buffer)
         unsafe {
-            let command_buffer = self.command_buffer_pool.request();
-            // パイプラインバリアで Layout 変更
-            let barrier = vk::ImageMemoryBarrier2::default()
-                .src_stage_mask(vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT)
-                .src_access_mask(vk::AccessFlags2::COLOR_ATTACHMENT_WRITE)
-                .dst_stage_mask(vk::PipelineStageFlags2::TRANSFER)
-                .dst_access_mask(vk::AccessFlags2::TRANSFER_READ)
-                .old_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
-                .new_layout(vk::ImageLayout::TRANSFER_SRC_OPTIMAL)
-                .image(target.image())
-                .subresource_range(vk::ImageSubresourceRange {
-                    aspect_mask: vk::ImageAspectFlags::COLOR,
-                    base_mip_level: 0,
-                    level_count: 1,
-                    base_array_layer: 0,
-                    layer_count: 1,
-                });
-
-            println!("o");
-            let dependency_info =
-                vk::DependencyInfo::default().image_memory_barriers(std::slice::from_ref(&barrier));
+            let (command_buffer, in_flight_fence) =
+                self.command_buffer_pool.as_mut().unwrap().request();
             self.device
-                .cmd_pipeline_barrier2(command_buffer, &dependency_info);
-            println!("bb");
+                .begin_command_buffer(
+                    command_buffer,
+                    &vk::CommandBufferBeginInfo::default()
+                        .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT),
+                )
+                .unwrap();
 
             // Copy Image to Buffer
             let copy_region = vk::BufferImageCopy::default()
@@ -214,17 +220,64 @@ impl GraphicsEngine {
                     depth: 1,
                 });
 
-            // self.device.cmd_copy_image_to_buffer(
-            //     target.image(),
-            //     vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
-            //     staging_buffer,
-            //     &[copy_region],
-            // );
+            let image_memory_barriers = [vk::ImageMemoryBarrier2::default()
+                .src_stage_mask(vk::PipelineStageFlags2::TOP_OF_PIPE)
+                .dst_stage_mask(vk::PipelineStageFlags2::TRANSFER)
+                .src_access_mask(vk::AccessFlags2::NONE)
+                .dst_access_mask(vk::AccessFlags2::TRANSFER_READ)
+                .old_layout(vk::ImageLayout::UNDEFINED)
+                .new_layout(vk::ImageLayout::TRANSFER_SRC_OPTIMAL)
+                .image(target.image())
+                .subresource_range(
+                    vk::ImageSubresourceRange::default()
+                        .aspect_mask(vk::ImageAspectFlags::COLOR)
+                        .base_mip_level(0)
+                        .level_count(1)
+                        .base_array_layer(0)
+                        .layer_count(1),
+                )];
+            let dependency_info =
+                vk::DependencyInfo::default().image_memory_barriers(&image_memory_barriers);
+            self.device
+                .cmd_pipeline_barrier2(command_buffer, &dependency_info);
+
+            self.device.cmd_copy_image_to_buffer(
+                command_buffer,
+                target.image(),
+                vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
+                staging_buffer,
+                &[copy_region],
+            );
+
+            self.device.end_command_buffer(command_buffer).unwrap();
+
+            // コマンド提出
+            println!("C");
+
+            let command_buffer_submit_infos =
+                [vk::CommandBufferSubmitInfo::default().command_buffer(command_buffer)];
+            let signal_semaphore_infos = [vk::SemaphoreSubmitInfo::default()
+                .semaphore(self.command_completed_semaphore)
+                .value(1)
+                .stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)];
+            let submit_info = [vk::SubmitInfo2::default()
+                .command_buffer_infos(&command_buffer_submit_infos)
+                // TODO: 直前に発行されたコマンドがあれば待つべき
+                .wait_semaphore_infos(&[])
+                .signal_semaphore_infos(&signal_semaphore_infos)];
+            self.device
+                .queue_submit2(self.queue, &submit_info, in_flight_fence)
+                .unwrap();
+
+            // 後段で CPU アクセスが入るので確実に待つ
+            let semaphores = [self.command_completed_semaphore];
+            let semaphore_wait_info = vk::SemaphoreWaitInfo::default()
+                .semaphores(&semaphores)
+                .values(&[1]);
+            self.device
+                .wait_semaphores(&semaphore_wait_info, u64::MAX)
+                .unwrap();
         }
-
-        // --- (※実運用ではここで Queue Submit & Fence 待ちを行なった後、以下の map/copy を実行) ---
-
-        println!("C");
 
         // 3. メモリの読み出し
         let mut pixel_data = vec![0u8; buffer_size as usize];
@@ -265,7 +318,12 @@ impl GraphicsEngine {
 
 impl Drop for GraphicsEngine {
     fn drop(&mut self) {
+        {
+            self.command_buffer_pool.take();
+        }
         unsafe {
+            self.device
+                .destroy_semaphore(self.command_completed_semaphore, None);
             self.device.destroy_device(None);
         }
     }
